@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hand VR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0a0e1a">
+<style>
+  :root{
+    --ink:#eaf1ff; --dim:#8c9bbd; --panel:rgba(10,14,26,.78); --line:rgba(140,155,189,.28);
+    --accent:#5ef2c3; --warn:#ffb454;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#0a0e1a;color:var(--ink);overflow:hidden;
+    font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif;touch-action:none;
+    -webkit-user-select:none;user-select:none}
+  canvas#view{position:fixed;inset:0;width:100%;height:100%;display:block}
+  video#cam{position:fixed;right:max(10px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));
+    width:112px;height:84px;object-fit:cover;border-radius:10px;border:1px solid var(--line);
+    opacity:.85;z-index:3;background:#000}
+  video#cam.mirror{transform:scaleX(-1)}
+  body.vr video#cam{opacity:0;pointer-events:none}
+
+  #intro{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;justify-content:center;
+    padding:max(24px,env(safe-area-inset-top)) 28px max(24px,env(safe-area-inset-bottom));
+    background:radial-gradient(120% 90% at 50% 0%,#16213f 0%,#0a0e1a 70%)}
+  #intro h1{margin:0 0 10px;font-size:34px;line-height:1.05;letter-spacing:-.5px;font-weight:700}
+  #intro p{margin:0 0 22px;color:var(--dim);font-size:16px;line-height:1.5;max-width:34ch}
+  #intro ul{margin:0 0 26px;padding:0;list-style:none;font-size:14px;color:var(--dim);line-height:1.7}
+  #intro li::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+    background:var(--accent);margin-right:10px}
+  button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:12px 16px;font-size:15px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  button:active{transform:scale(.97)}
+  button.primary{background:var(--accent);color:#04201a;border-color:transparent;font-weight:700;font-size:17px;padding:15px 22px}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  #hud{position:fixed;left:0;right:0;top:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;
+    padding:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 10px max(10px,env(safe-area-inset-left))}
+  #hud button{padding:9px 13px;font-size:13px}
+  body.vr #hud{display:none}
+  #status{position:fixed;left:max(10px,env(safe-area-inset-left));bottom:max(10px,env(safe-area-inset-bottom));z-index:5;
+    font-size:12px;color:var(--dim);background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    padding:8px 11px;line-height:1.5;max-width:60vw}
+  #status b{color:var(--ink);font-weight:600}
+  body.vr #status{display:none}
+  #exitvr{position:fixed;top:max(8px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:6;
+    display:none;padding:6px 14px;font-size:12px;opacity:.7}
+  body.vr #exitvr{display:block}
+  #msg{color:var(--warn);font-size:13px;min-height:18px;margin-top:14px;max-width:38ch}
+</style>
+</head>
+<body>
+
+<canvas id="view"></canvas>
+<video id="cam" playsinline muted autoplay></video>
+
+<div id="hud" hidden>
+  <button id="bVR">VR mode</button>
+  <button id="bCenter">Recenter</button>
+  <button id="bFlip">Flip camera</button>
+  <button id="bHands">Hands: on</button>
+</div>
+<div id="status" hidden></div>
+<button id="exitvr">Exit VR</button>
+
+<div id="intro">
+  <h1>Hand VR</h1>
+  <p>Turn your phone to look around a 3D space. Show your hands to the camera and pinch to pick things up.</p>
+  <ul>
+    <li>Head tracking uses your phone's motion sensors</li>
+    <li>Hand tracking uses the camera and runs on your phone</li>
+    <li>Pinch your thumb and index finger to grab a block</li>
+    <li>VR mode splits the screen for a headset</li>
+  </ul>
+  <div><button class="primary" id="bStart">Enter</button></div>
+  <div id="msg"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const video = $('cam'), canvas = $('view');
+  const statusEl = $('status'), msgEl = $('msg');
+
+  if (typeof THREE === 'undefined') {
+    msgEl.textContent = 'Could not load the 3D library. Check your connection and reload.';
+    return;
+  }
+
+  /* ---------- Three.js scene ---------- */
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x0a0e1a, 0.035);
+  const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
+  camera.position.set(0, 1.6, 0);
+  scene.add(camera);
+  const stereo = new THREE.StereoCamera();
+  stereo.eyeSep = 0.064;
+
+  // Sky dome
+  (function sky() {
+    const c = document.createElement('canvas'); c.width = 8; c.height = 256;
+    const g = c.getContext('2d'), grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, '#04060f'); grd.addColorStop(.5, '#14204a'); grd.addColorStop(.78, '#3a2a6b'); grd.addColorStop(1, '#e0708a');
+    g.fillStyle = grd; g.fillRect(0, 0, 8, 256);
+    const tex = new THREE.CanvasTexture(c);
+    const m = new THREE.Mesh(new THREE.SphereGeometry(100, 24, 16),
+      new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false }));
+    scene.add(m);
+  })();
+
+  // Stars
+  (function stars() {
+    const n = 700, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const u = Math.random() * 2 - 1, t = Math.random() * Math.PI * 2, r = 90;
+      const s = Math.sqrt(1 - u * u);
+      pos[i*3] = r * s * Math.cos(t); pos[i*3+1] = Math.abs(r * u) * .9 + 5; pos[i*3+2] = r * s * Math.sin(t);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.6, sizeAttenuation: false, fog: false })));
+  })();
+
+  // Floor
+  const grid = new THREE.GridHelper(80, 80, 0x5ef2c3, 0x2a3a6a);
+  grid.material.transparent = true; grid.material.opacity = .55;
+  scene.add(grid);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x0a0e1a }));
+  floor.position.y = -0.01; scene.add(floor);
+
+  scene.add(new THREE.HemisphereLight(0xbfd2ff, 0x2a1d4a, 1.0));
+  const sun = new THREE.DirectionalLight(0xffc7a8, 0.9); sun.position.set(3, 6, 2); scene.add(sun);
+
+  // Decorative landmarks: rings and pillars far away
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0x5ef2c3, emissive: 0x0b4a3a, roughness: .4 });
+  for (let i = 0; i < 6; i++) {
+    const a = i / 6 * Math.PI * 2, r = 9 + (i % 2) * 3;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, .08, 12, 48), ringMat);
+    ring.position.set(Math.cos(a) * r, 2.2 + (i % 3) * .6, Math.sin(a) * r);
+    ring.lookAt(0, 1.6, 0); ring.userData.spin = .2 + i * .05; scene.add(ring);
+    scene.userData.rings = (scene.userData.rings || []).concat(ring);
+  }
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2 + .2, r = 16 + Math.random() * 8, h = 3 + Math.random() * 8;
+    const p = new THREE.Mesh(new THREE.BoxGeometry(.8, h, .8),
+      new THREE.MeshStandardMaterial({ color: 0x1b2650, roughness: .8 }));
+    p.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r); scene.add(p);
+  }
+
+  // Grabbable blocks around the user
+  const blocks = [];
+  const palette = [0xff6b8b, 0x5ef2c3, 0xffd166, 0x7aa2ff, 0xc792ea, 0xff9e5e];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2, r = 1.1 + (i % 3) * .25;
+    const size = .14 + (i % 3) * .03;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(size, size, size),
+      new THREE.MeshStandardMaterial({ color: palette[i % 6], roughness: .35, metalness: .1, emissive: 0x000000 }));
+    m.position.set(Math.cos(a) * r, 1.2 + (i % 4) * .22, Math.sin(a) * r);
+    m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+    m.userData = { home: m.position.clone(), held: false, vel: new THREE.Vector3() };
+    scene.add(m); blocks.push(m);
+  }
+
+  /* ---------- Hand rendering (children of the camera) ---------- */
+  const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+                 [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+  const HAND_DEPTH = 0.9, HAND_SPAN = 1.15;
+  const handColors = [0x5ef2c3, 0xff9e5e];
+  const hands3d = [0, 1].map(k => {
+    const grp = new THREE.Group(); grp.visible = false;
+    const joints = [];
+    const jg = new THREE.SphereGeometry(0.011, 8, 6);
+    const jm = new THREE.MeshBasicMaterial({ color: handColors[k], depthTest: false, transparent: true, opacity: .95 });
+    for (let i = 0; i < 21; i++) {
+      const j = new THREE.Mesh(jg, jm); j.renderOrder = 10; grp.add(j); joints.push(j);
+    }
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BONES.length * 6), 3));
+    const lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: handColors[k], depthTest: false, transparent: true, opacity: .8 }));
+    lines.renderOrder = 9; lines.frustumCulled = false; grp.add(lines);
+    const cursor = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: .0 }));
+    cursor.renderOrder = 11; grp.add(cursor);
+    camera.add(grp);
+    return { grp, joints, lines, cursor, pinching: false, held: null, pinchLocal: new THREE.Vector3(), seen: 0 };
+  });
+
+  /* ---------- Head tracking (gyro) ---------- */
+  const qDevice = new THREE.Quaternion(), qOffset = new THREE.Quaternion(), qFix = new THREE.Quaternion(-Math.sqrt(.5), 0, 0, Math.sqrt(.5));
+  const eul = new THREE.Euler(), zAxis = new THREE.Vector3(0, 0, 1), qScreen = new THREE.Quaternion();
+  let orient = null, sensorLive = false, lastSensor = 0;
+  let dragYaw = 0, dragPitch = 0;
+
+  function screenAngle() {
+    return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+  }
+  window.addEventListener('deviceorientation', e => {
+    if (e.alpha == null && e.beta == null) return;
+    orient = e; sensorLive = true; lastSensor = performance.now();
+  }, true);
+
+  function deviceQuaternion(out) {
+    const D = THREE.MathUtils.degToRad;
+    eul.set(D(orient.beta || 0), D(orient.alpha || 0), -D(orient.gamma || 0), 'YXZ');
+    out.setFromEuler(eul);
+    out.multiply(qFix);
+    out.multiply(qScreen.setFromAxisAngle(zAxis, -D(screenAngle())));
+    return out;
+  }
+  function recenter() {
+    if (!sensorLive) { dragYaw = 0; dragPitch = 0; return; }
+    deviceQuaternion(qDevice);
+    const e = new THREE.Euler().setFromQuaternion(qDevice, 'YXZ');
+    qOffset.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -e.y);
+  }
+
+  // Touch-drag look: used when no motion sensor is available (e.g. desktop testing)
+  let dragging = false, lx = 0, ly = 0;
+  canvas.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+  window.addEventListener('pointerup', () => dragging = false);
+  window.addEventListener('pointermove', e => {
+    if (!dragging || sensorLive) return;
+    dragYaw -= (e.clientX - lx) * .005; dragPitch = Math.max(-1.4, Math.min(1.4, dragPitch - (e.clientY - ly) * .005));
+    lx = e.clientX; ly = e.clientY;
+  });
+
+  /* ---------- Hand tracking (MediaPipe) ---------- */
+  let handsModel = null, tracking = true, busy = false, facing = 'environment', mirrored = false, modelReady = false;
+  let latest = null;
+
+  function initHands() {
+    if (typeof Hands === 'undefined') { setStatus('Hand tracking library failed to load'); return; }
+    handsModel = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+    handsModel.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    handsModel.onResults(r => { latest = r; modelReady = true; });
+  }
+
+  async function startCamera() {
+    if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    video.srcObject = stream;
+    await video.play();
+    const s = stream.getVideoTracks()[0].getSettings();
+    mirrored = s.facingMode ? s.facingMode === 'user' : facing === 'user';
+    video.classList.toggle('mirror', mirrored);
+  }
+
+  async function trackLoop() {
+    if (tracking && handsModel && !busy && video.readyState >= 2) {
+      busy = true;
+      try { await handsModel.send({ image: video }); } catch (e) { /* skip frame */ }
+      busy = false;
+    }
+    requestAnimationFrame(trackLoop);
+  }
+
+  const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpW = new THREE.Vector3();
+
+  function applyHands(dt) {
+    const res = (tracking && latest && latest.multiHandLandmarks) ? latest.multiHandLandmarks : [];
+    const aspect = (video.videoWidth || 4) / (video.videoHeight || 3);
+    hands3d.forEach((h, idx) => {
+      const lm = res[idx];
+      if (!lm) { h.seen = Math.max(0, h.seen - dt); if (h.seen <= 0) { h.grp.visible = false; releaseHand(h); } return; }
+      h.seen = .25; h.grp.visible = true;
+      for (let i = 0; i < 21; i++) {
+        const p = lm[i];
+        const x = (mirrored ? (0.5 - p.x) : (p.x - 0.5)) * HAND_SPAN;
+        const y = -(p.y - 0.5) * HAND_SPAN / aspect;
+        const z = -HAND_DEPTH + p.z * HAND_SPAN * -1.2;
+        h.joints[i].position.set(x, y, z);
+      }
+      const arr = h.lines.geometry.attributes.position.array;
+      BONES.forEach(([a, b], k) => {
+        const A = h.joints[a].position, B = h.joints[b].position;
+        arr[k*6] = A.x; arr[k*6+1] = A.y; arr[k*6+2] = A.z; arr[k*6+3] = B.x; arr[k*6+4] = B.y; arr[k*6+5] = B.z;
+      });
+      h.lines.geometry.attributes.position.needsUpdate = true;
+
+      // Pinch detection with hysteresis, scaled by hand size
+      const thumb = h.joints[4].position, index = h.joints[8].position;
+      const size = h.joints[0].position.distanceTo(h.joints[9].position) || .1;
+      const ratio = thumb.distanceTo(index) / size;
+      const was = h.pinching;
+      h.pinching = was ? ratio < 0.42 : ratio < 0.28;
+      h.pinchLocal.copy(thumb).add(index).multiplyScalar(.5);
+      h.cursor.position.copy(h.pinchLocal);
+      h.cursor.material.opacity = h.pinching ? .95 : .35;
+      h.cursor.scale.setScalar(h.pinching ? .7 : 1);
+
+      camera.updateMatrixWorld();
+      tmpW.copy(h.pinchLocal); camera.localToWorld(tmpW);
+
+      if (h.pinching && !was) {
+        let best = null, bd = .38;
+        blocks.forEach(b => { if (!b.userData.held) { const d = b.position.distanceTo(tmpW); if (d < bd) { bd = d; best = b; } } });
+        if (best) { h.held = best; best.userData.held = true; best.material.emissive.setHex(0x333333); }
+      }
+      if (h.held) {
+        if (h.pinching) {
+          const prev = h.held.position.clone();
+          h.held.position.lerp(tmpW, .55);
+          h.held.userData.vel.copy(h.held.position).sub(prev).divideScalar(Math.max(dt, .001));
+          h.held.rotation.y += dt * 1.5;
+        } else releaseHand(h);
+      }
+    });
+  }
+
+  function releaseHand(h) {
+    if (!h.held) return;
+    h.held.userData.held = false;
+    h.held.material.emissive.setHex(0x000000);
+    h.held.userData.vel.clampLength(0, 4);
+    h.held = null; h.pinching = false;
+  }
+
+  function physics(dt) {
+    blocks.forEach(b => {
+      if (b.userData.held) return;
+      const v = b.userData.vel;
+      v.y -= 3.0 * dt;
+      b.position.addScaledVector(v, dt);
+      const half = b.geometry.parameters.height / 2;
+      if (b.position.y < half) { b.position.y = half; v.y *= -.35; v.x *= .8; v.z *= .8; if (Math.abs(v.y) < .15) v.y = 0; }
+      v.multiplyScalar(1 - Math.min(1, .6 * dt));
+      // Stay in range
+      if (b.position.length() > 12) { b.position.copy(b.userData.home); v.set(0, 0, 0); }
+      b.rotation.y += v.length() * dt * .5;
+    });
+  }
+
+  /* ---------- Main loop ---------- */
+  let vrMode = false, last = performance.now(), fpsT = 0, fpsN = 0, fps = 0;
+
+  function resize() {
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    fpsT += dt; fpsN++; if (fpsT > .5) { fps = Math.round(fpsN / fpsT); fpsT = 0; fpsN = 0; }
+
+    if (sensorLive && now - lastSensor > 2000) sensorLive = false;
+    if (sensorLive && orient) {
+      deviceQuaternion(qDevice);
+      camera.quaternion.copy(qOffset).multiply(qDevice);
+    } else {
+      eul.set(dragPitch, dragYaw, 0, 'YXZ'); camera.quaternion.setFromEuler(eul);
+    }
+
+    const t = now / 1000;
+    (scene.userData.rings || []).forEach(r => { r.rotation.z += r.userData.spin * dt; });
+    blocks.forEach(b => { if (!b.userData.held && b.userData.vel.lengthSq() < .001 && b.position.y > .3) b.position.y += Math.sin(t * 1.5 + b.userData.home.x * 3) * .0004; });
+
+    applyHands(dt);
+    physics(dt);
+    camera.updateMatrixWorld(true);
+
+    const W = window.innerWidth, H = window.innerHeight;
+    renderer.setScissorTest(false);
+    if (vrMode) {
+      renderer.setScissorTest(true);
+      camera.aspect = (W / 2) / H; camera.updateProjectionMatrix();
+      stereo.aspect = 0.5; stereo.update(camera);
+      renderer.setViewport(0, 0, W / 2, H); renderer.setScissor(0, 0, W / 2, H);
+      renderer.render(scene, stereo.cameraL);
+      renderer.setViewport(W / 2, 0, W / 2, H); renderer.setScissor(W / 2, 0, W / 2, H);
+      renderer.render(scene, stereo.cameraR);
+    } else {
+      camera.aspect = W / H; camera.updateProjectionMatrix();
+      renderer.setViewport(0, 0, W, H);
+      renderer.render(scene, camera);
+    }
+
+    if (!vrMode && fpsT === 0) updateStatus();
+    requestAnimationFrame(frame);
+  }
+
+  function setStatus(t) { statusEl.innerHTML = t; }
+  function updateStatus() {
+    const n = (latest && latest.multiHandLandmarks && tracking) ? latest.multiHandLandmarks.length : 0;
+    const head = sensorLive ? '<b>Head</b> tracking' : '<b>Head</b> drag to look (no sensor)';
+    let hand;
+    if (!tracking) hand = '<b>Hands</b> off';
+    else if (!modelReady) hand = '<b>Hands</b> loading model…';
+    else hand = '<b>Hands</b> ' + (n ? n + ' seen' : 'none seen');
+    const grabbed = hands3d.filter(h => h.held).length;
+    setStatus(head + '<br>' + hand + (grabbed ? ' · holding ' + grabbed : '') + '<br>' + fps + ' fps');
+  }
+
+  /* ---------- UI ---------- */
+  async function lockLandscape() {
+    try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch (e) {}
+    try { await screen.orientation.lock('landscape'); } catch (e) {}
+  }
+  let wake = null;
+  async function keepAwake() { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+
+  function setVR(on) {
+    vrMode = on; document.body.classList.toggle('vr', on);
+    if (on) { lockLandscape(); } else {
+      try { screen.orientation.unlock(); } catch (e) {}
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    }
+    setTimeout(resize, 250);
+  }
+
+  $('bStart').addEventListener('click', async () => {
+    msgEl.textContent = '';
+    $('bStart').disabled = true;
+
+    // Motion permission must be requested directly from the tap (required on iOS)
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const r = await DeviceOrientationEvent.requestPermission();
+        if (r !== 'granted') msgEl.textContent = 'Motion access was denied, so you can only drag to look. ';
+      }
+    } catch (e) { msgEl.textContent = 'Could not get motion access. '; }
+
+    try {
+      if (!window.isSecureContext) throw new Error('insecure');
+      await startCamera();
+      initHands();
+    } catch (e) {
+      const insecure = !window.isSecureContext;
+      msgEl.textContent += insecure
+        ? 'The camera needs a secure (https) page. Host this file on https and open it again. Hand tracking is off for now.'
+        : 'Camera access was blocked, so hand tracking is off. Allow the camera in your browser settings to use it.';
+      tracking = false; $('bHands').textContent = 'Hands: off';
+    }
+
+    $('intro').remove();
+    $('hud').hidden = false; statusEl.hidden = false;
+    keepAwake();
+    setTimeout(recenter, 600);
+    trackLoop();
+  });
+
+  $('bVR').addEventListener('click', () => setVR(true));
+  $('exitvr').addEventListener('click', () => setVR(false));
+  $('bCenter').addEventListener('click', recenter);
+  $('bHands').addEventListener('click', e => {
+    if (!handsModel) return;
+    tracking = !tracking; e.target.textContent = 'Hands: ' + (tracking ? 'on' : 'off');
+  });
+  $('bFlip').addEventListener('click', async () => {
+    facing = facing === 'environment' ? 'user' : 'environment';
+    try { await startCamera(); } catch (e) { setStatus('Could not switch camera'); }
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
