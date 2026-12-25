@@ -35,7 +35,7 @@
 
 <div id="start">
   <h1>Hand Playground VR</h1>
-  <p>Turn your phone to look around. Hold one hand behind the phone, where the back camera sees it.</p>
+  <p>Turn left or right to look around. Hold one hand behind the phone, where the back camera sees it.</p>
   <p><b>Pinch</b> or <b>make a fist</b> to grab. Open your hand to drop or throw.</p>
   <button id="play">Play</button>
   <button id="headset" class="alt">Play in a phone headset</button>
@@ -205,9 +205,9 @@ function makeHand(){
 const hands = [makeHand(), makeHand()];
 
 function newFilters(){
-  return {uv:Array.from({length:42},()=>new OneEuro(1.6, 0.02)),
-          rel:Array.from({length:21},()=>new OneEuro(1.2, 6)),
-          depth:new OneEuro(0.8, 1.5)};
+  return {uv:Array.from({length:42},()=>new OneEuro(0.9, 0.015)),
+          rel:Array.from({length:21},()=>new OneEuro(0.8, 5)),
+          depth:new OneEuro(0.4, 1)};
 }
 
 // Turn one detection into 21 points in camera space (metres)
@@ -317,7 +317,7 @@ function animateHand(hand, dt, now){
     hand.colliders.forEach(c=>world.removeBody(c));
   }
   if(!hand.active) return;
-  const k = 1 - Math.exp(-dt*28);                  // glide between camera frames
+  const k = 1 - Math.exp(-dt*20);                  // glide between camera frames
   for(let i=0;i<21;i++){
     hand.local[i].lerp(hand.target[i], k);
     hand.world[i].copy(hand.local[i]).applyQuaternion(camera.quaternion).add(camera.position);
@@ -383,22 +383,31 @@ function driveHands(dt){
 }
 
 /* ---------- looking around ---------- */
-let orient = null, yawOffset = 0, needCentre = true, dragYaw = 0, dragPitch = -0.45;
+let orient = null, yawOffset = 0, needCentre = true, dragYaw = 0;
 const euler = new THREE.Euler(), lookQ = new THREE.Quaternion(), screenQ = new THREE.Quaternion();
 const backQ = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), zAxis = new THREE.Vector3(0,0,1);
 addEventListener('deviceorientation', e => { if(e.alpha !== null) orient = e; });
+const PITCH = -0.5;           // fixed downward angle, so the counter stays in view
+let heading = 0;
+const fwd = new THREE.Vector3(), top = new THREE.Vector3();
 function look(dt){
   const rad = THREE.MathUtils.degToRad;
-  if(!orient){ camera.quaternion.setFromEuler(euler.set(dragPitch, dragYaw, 0, 'YXZ')); return; }
-  const angle = screen.orientation?.angle ?? window.orientation ?? 0;
-  lookQ.setFromEuler(euler.set(rad(orient.beta), rad(orient.alpha), -rad(orient.gamma), 'YXZ'));
-  lookQ.multiply(backQ).multiply(screenQ.setFromAxisAngle(zAxis, -rad(angle)));
-  if(needCentre){
-    const fwd = new THREE.Vector3(0,0,-1).applyQuaternion(lookQ);
-    yawOffset = -Math.atan2(-fwd.x, -fwd.z); needCentre = false;
-  }
-  lookQ.premultiply(screenQ.setFromAxisAngle(UP, yawOffset));
-  camera.quaternion.slerp(lookQ, 1 - Math.exp(-dt*40));
+  if(orient){
+    const angle = screen.orientation?.angle ?? window.orientation ?? 0;
+    lookQ.setFromEuler(euler.set(rad(orient.beta), rad(orient.alpha), -rad(orient.gamma), 'YXZ'));
+    lookQ.multiply(backQ).multiply(screenQ.setFromAxisAngle(zAxis, -rad(angle)));
+    // compass direction only; mixing in the screen's top edge keeps it steady at any tilt
+    fwd.set(0,0,-1).applyQuaternion(lookQ);
+    top.set(0,1,0).applyQuaternion(lookQ);
+    fwd.addScaledVector(top, -fwd.y);
+    const yaw = Math.atan2(-fwd.x, -fwd.z);
+    if(needCentre){ yawOffset = -yaw; heading = 0; needCentre = false; }
+    const diff = yaw + yawOffset - heading;
+    const turnBy = Math.atan2(Math.sin(diff), Math.cos(diff));
+    // heavy smoothing for tiny wobbles, hardly any lag on real turns
+    heading += turnBy * (1 - Math.exp(-dt*(3 + Math.abs(turnBy)*120)));
+  } else heading = dragYaw;
+  camera.quaternion.setFromEuler(euler.set(PITCH, heading, 0, 'YXZ'));
 }
 let drag = null;
 renderer.domElement.addEventListener('pointerdown', e => drag = e);
@@ -406,7 +415,6 @@ addEventListener('pointerup', () => drag = null);
 addEventListener('pointermove', e => {
   if(!drag) return;
   dragYaw += (e.clientX-drag.clientX)*0.005;
-  dragPitch = THREE.MathUtils.clamp(dragPitch + (e.clientY-drag.clientY)*0.005, -1.3, 1.3);
   drag = e;
 });
 
