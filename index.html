@@ -63,13 +63,14 @@ const REACH = 1.35;           // >1 lets your hand reach a bit further in game
 const TABLE_Y = -0.42;        // metres below your eyes
 const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
   [9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+const COLLIDE = [0,3,4,5,6,8,9,12,16,17,20];
 const G_OBJ = 1, G_HAND = 2, G_HELD = 4;
 
 /* ---------- scene ---------- */
-const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+const renderer = new THREE.WebGLRenderer({antialias:false, powerPreference:'high-performance'});
+let quality = Math.min(devicePixelRatio, 1);
+renderer.setPixelRatio(quality);
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -80,24 +81,21 @@ scene.add(camera);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x54624a, 1.6));
 const sun = new THREE.DirectionalLight(0xfff2d6, 1.8);
 sun.position.set(1.5, 3, 1);
-sun.castShadow = true;
-sun.shadow.mapSize.set(1024, 1024);
-Object.assign(sun.shadow.camera, {left:-1.5, right:1.5, top:1.5, bottom:-1.5, near:0.5, far:7});
 scene.add(sun);
 
-const mat = c => new THREE.MeshStandardMaterial({color:c, roughness:0.6});
+const mat = c => new THREE.MeshLambertMaterial({color:c});
 
 /* ---------- physics ---------- */
 const world = new CANNON.World({gravity:new CANNON.Vec3(0,-9.82,0)});
 world.broadphase = new CANNON.SAPBroadphase(world);
 world.allowSleep = true;
-world.solver.iterations = 14;
+world.solver.iterations = 8;
 world.defaultContactMaterial.friction = 0.5;
 world.defaultContactMaterial.restitution = 0.25;
 
 function staticBox(w,h,d,x,y,z,ry,color){
   const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(color));
-  m.position.set(x,y,z); m.rotation.y = ry; m.receiveShadow = true; scene.add(m);
+  m.position.set(x,y,z); m.rotation.y = ry; scene.add(m);
   const b = new CANNON.Body({mass:0, shape:new CANNON.Box(new CANNON.Vec3(w/2,h/2,d/2))});
   b.position.set(x,y,z); b.quaternion.setFromEuler(0,ry,0); world.addBody(b);
 }
@@ -107,7 +105,7 @@ for(let i=0;i<16;i++){
   staticBox(0.245, 0.05, 0.36, Math.sin(a)*r, TABLE_Y-0.025, -Math.cos(a)*r, -a, i%2?0x9a6b43:0x8b5e3a);
 }
 const floor = new THREE.Mesh(new THREE.CircleGeometry(20,48), mat(0x6e9f5e));
-floor.rotation.x = -Math.PI/2; floor.position.y = -1.4; floor.receiveShadow = true; scene.add(floor);
+floor.rotation.x = -Math.PI/2; floor.position.y = -1.4; scene.add(floor);
 const floorBody = new CANNON.Body({mass:0, shape:new CANNON.Plane()});
 floorBody.quaternion.setFromEuler(-Math.PI/2,0,0); floorBody.position.y = -1.4; world.addBody(floorBody);
 // Scenery, so turning is obvious
@@ -119,6 +117,8 @@ floorBody.quaternion.setFromEuler(-Math.PI/2,0,0); floorBody.position.y = -1.4; 
 
 /* ---------- objects ---------- */
 const objects = [];
+const shadowGeo = new THREE.CircleGeometry(1,12);
+const shadowMat = new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.28, depthWrite:false});
 let audio;
 function clack(speed){
   if(!audio || speed < 0.35) return;
@@ -130,12 +130,14 @@ function clack(speed){
 }
 function addObject(geo, shape, color, mass, angle, radius, height, half){
   const mesh = new THREE.Mesh(geo, mat(color));
-  mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
+  scene.add(mesh);
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+  shadow.rotation.x = -Math.PI/2; shadow.scale.setScalar(half.v*1.3); scene.add(shadow);
   const body = new CANNON.Body({mass, shape, linearDamping:0.08, angularDamping:0.2,
     collisionFilterGroup:G_OBJ, collisionFilterMask:G_OBJ|G_HAND|G_HELD});
   body.sleepSpeedLimit = 0.05;
   const home = new CANNON.Vec3(Math.sin(angle)*radius, TABLE_Y+height, -Math.cos(angle)*radius);
-  const o = {mesh, body, home, half, mass, heldBy:null, fallen:0, releasedAt:0, lastSound:0};
+  const o = {mesh, shadow, body, home, half, mass, heldBy:null, fallen:0, releasedAt:0, lastSound:0};
   body.addEventListener('collide', e => {
     const now = performance.now();
     if(now - o.lastSound > 90){ o.lastSound = now; clack(Math.abs(e.contact.getImpactVelocityAlongNormal())); }
@@ -179,22 +181,19 @@ class OneEuro{
   }
 }
 const V = () => new THREE.Vector3();
-const sphereGeo = new THREE.SphereGeometry(1,12,8);
-const boneGeo = new THREE.CylinderGeometry(1,1,1,8);
+const sphereGeo = new THREE.SphereGeometry(1,8,6);
+const boneGeo = new THREE.CylinderGeometry(1,1,1,6,1,true);
 const UP = new THREE.Vector3(0,1,0);
 
 function makeHand(){
-  const skin = new THREE.MeshStandardMaterial({color:0xbfe3ff, roughness:0.35, transparent:true, opacity:0.88});
+  const skin = new THREE.MeshLambertMaterial({color:0xbfe3ff});
   const group = new THREE.Group(); group.visible = false; scene.add(group);
-  const joints = Array.from({length:21}, (_,i)=>{
-    const m = new THREE.Mesh(sphereGeo, skin);
-    m.scale.setScalar([4,8,12,16,20].includes(i) ? 0.0095 : 0.0115);
-    group.add(m); return m;
-  });
-  const bones = BONES.map(()=>{ const m = new THREE.Mesh(boneGeo, skin); group.add(m); return m; });
-  // one collider per joint plus one halfway along each bone
-  const colliders = Array.from({length:21+BONES.length}, ()=>new CANNON.Body({
-    type:CANNON.Body.KINEMATIC, allowSleep:false, shape:new CANNON.Sphere(0.013),
+  const joints = new THREE.InstancedMesh(sphereGeo, skin, 21);
+  const bones = new THREE.InstancedMesh(boneGeo, skin, BONES.length);
+  for(const m of [joints,bones]){ m.frustumCulled = false; group.add(m); }
+  // fingertips, thumb/index joints and palm are enough to touch things with
+  const colliders = COLLIDE.map(()=>new CANNON.Body({
+    type:CANNON.Body.KINEMATIC, allowSleep:false, shape:new CANNON.Sphere(0.018),
     collisionFilterGroup:G_HAND, collisionFilterMask:G_OBJ}));
   return {
     skin, group, joints, bones, colliders, active:false, seen:0, lastT:0,
@@ -311,8 +310,9 @@ function release(hand, now){
 }
 
 const mX = V(), mY = V(), mZ = V(), basis = new THREE.Matrix4();
+const dummy = new THREE.Matrix4(), turn = new THREE.Quaternion(), noTurn = new THREE.Quaternion();
 function animateHand(hand, dt, now){
-  if(hand.active && now - hand.seen > 300){        // tracking lost
+  if(hand.active && now - hand.seen > 500){        // tracking lost
     release(hand, now); hand.active = false; hand.pinching = false; hand.group.visible = false;
     hand.colliders.forEach(c=>world.removeBody(c));
   }
@@ -324,14 +324,18 @@ function animateHand(hand, dt, now){
   }
   const p = hand.world;
   hand.group.visible = true;
-  hand.joints.forEach((m,i)=>m.position.copy(p[i]));
+  for(let i=0;i<21;i++){
+    const r = i && i%4===0 ? 0.0095 : 0.0115;
+    hand.joints.setMatrixAt(i, dummy.compose(p[i], noTurn, mX.set(r,r,r)));
+  }
   BONES.forEach(([a,b],i)=>{
-    const m = hand.bones[i]; mY.copy(p[b]).sub(p[a]);
+    mY.copy(p[b]).sub(p[a]);
     const len = mY.length();
-    m.position.copy(p[a]).addScaledVector(mY, 0.5);
-    m.quaternion.setFromUnitVectors(UP, mY.normalize());
-    m.scale.set(0.0085, len, 0.0085);
+    mZ.copy(p[a]).addScaledVector(mY, 0.5);
+    turn.setFromUnitVectors(UP, mY.normalize());
+    hand.bones.setMatrixAt(i, dummy.compose(mZ, turn, mX.set(0.0085, len, 0.0085)));
   });
+  hand.joints.instanceMatrix.needsUpdate = hand.bones.instanceMatrix.needsUpdate = true;
   // hand orientation: wrist -> middle knuckle, and across the palm
   mY.copy(p[9]).sub(p[0]).normalize();
   mX.copy(p[5]).sub(p[17]);
@@ -360,8 +364,7 @@ function driveHands(dt){
   for(const hand of hands){
     if(!hand.active) continue;
     hand.colliders.forEach((c,i)=>{
-      if(i<21) goal.copy(hand.world[i]);
-      else { const [a,b] = BONES[i-21]; goal.copy(hand.world[a]).add(hand.world[b]).multiplyScalar(0.5); }
+      goal.copy(hand.world[COLLIDE[i]]);
       if(!c.world){ c.position.set(goal.x,goal.y,goal.z); c.velocity.setZero(); world.addBody(c); }
       else drive(c, goal, dt);
     });
@@ -408,21 +411,20 @@ addEventListener('pointermove', e => {
 });
 
 /* ---------- main loop ---------- */
-let landmarker = null, lastVideoTime = -1, stereo = false, last = performance.now();
+let tracker = null, loading = false, busy = false, lastVideoTime = -1, frames = 0, scans = 0, since = performance.now(), stereo = false, last = performance.now();
 const stereoCam = new THREE.StereoCamera(); stereoCam.eyeSep = 0.063;
 
 function frame(now){
   const dt = Math.min(0.05, (now-last)/1000) || 0.016; last = now;
   look(dt);
-  if(landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime){
+  if(tracker && !busy && video.readyState >= 2 && video.currentTime !== lastVideoTime){
     lastVideoTime = video.currentTime;
-    const t = performance.now();
-    assignHands(landmarker.detectForVideo(video, t), t);
+    busy = true; tracker.send(performance.now());
   }
   const t = performance.now();
   camera.updateMatrixWorld();
   hands.forEach(h=>animateHand(h, dt, t));
-  const steps = Math.max(1, Math.ceil(dt*120));
+  const steps = dt > 1/45 ? 2 : 1;
   for(let i=0;i<steps;i++){ driveHands(dt - i*dt/steps); world.step(dt/steps); }
 
   const reachable = new Set(hands.filter(h=>h.active && !h.held).map(findGrabbable));
@@ -435,9 +437,19 @@ function frame(now){
       o.fallen += dt; if(o.fallen > 3) respawn(o);
     } else o.fallen = 0;
     o.mesh.position.copy(o.body.position); o.mesh.quaternion.copy(o.body.quaternion);
+    const q = o.body.position, rr = Math.hypot(q.x,q.z);   // blob shadow on the counter, helps judge distance
+    o.shadow.visible = rr > 0.40 && rr < 0.76 && q.y > TABLE_Y;
+    o.shadow.position.set(q.x, TABLE_Y+0.002, q.z);
     o.mesh.material.emissive.set(reachable.has(o) ? 0x555533 : 0x000000);
   }
-  if(landmarker) $('status').textContent = hands.some(h=>h.active) ? 'Hand tracked' : 'Show your hand to the back camera';
+  frames++;
+  if(t - since > 1500){
+    const fps = frames*1000/(t-since), rate = scans*1000/(t-since);
+    if(tracker) $('status').textContent = (hands.some(h=>h.active) ? 'Hand tracked' : 'Show your hand') +
+      ` · ${fps.toFixed(0)} fps · tracking ${rate.toFixed(0)}/s ${tracker.mode}`;
+    if(fps < 45 && quality > 0.55){ quality -= 0.15; renderer.setPixelRatio(quality); }
+    frames = scans = 0; since = t;
+  }
 
   if(stereo){
     const w = innerWidth, h = innerHeight;
@@ -458,6 +470,73 @@ function resize(){
 }
 addEventListener('resize', resize); resize();
 renderer.setAnimationLoop(frame);
+
+/* ---------- hand tracking ---------- */
+// Runs off the main thread so a slow scan never freezes the picture
+const WORKER = `
+let lm;
+onmessage = async ({data}) => {
+  if(data.init){
+    try{
+      const {VISION, MODEL, numHands} = data.init;
+      const {HandLandmarker, FilesetResolver} = await import(VISION + '/vision_bundle.mjs');
+      const files = await FilesetResolver.forVisionTasks(VISION + '/wasm');
+      const make = delegate => HandLandmarker.createFromOptions(files,
+        {baseOptions:{modelAssetPath:MODEL, delegate}, runningMode:'VIDEO', numHands});
+      let mode = 'GPU';
+      try{ lm = await make('GPU'); }catch(e){ mode = 'CPU'; lm = await make('CPU'); }
+      postMessage({ready:mode});
+    }catch(e){ postMessage({error:String(e)}); }
+    return;
+  }
+  let res = null;
+  try{ res = lm.detectForVideo(data.bitmap, data.t); }catch(e){}
+  data.bitmap.close();
+  postMessage({t:data.t, res: res && {landmarks:res.landmarks, worldLandmarks:res.worldLandmarks}});
+};`;
+
+function got(res){
+  busy = false; scans++;
+  if(res) assignHands(res, performance.now());
+}
+function workerTracker(numHands){
+  return new Promise((resolve, reject)=>{
+    const w = new Worker(URL.createObjectURL(new Blob([WORKER], {type:'text/javascript'})));
+    const fail = e => { clearTimeout(timer); w.terminate(); tracker = null; busy = false; reject(e); };
+    const timer = setTimeout(()=>fail(new Error('timed out')), 30000);
+    w.onerror = fail;
+    w.onmessage = ({data}) => {
+      if(data.error) return fail(new Error(data.error));
+      if(!data.ready) return got(data.res);
+      clearTimeout(timer);
+      resolve({mode:data.ready, async send(t){
+        try{
+          // a small copy of the frame is plenty, and much quicker to scan
+          const k = Math.min(1, 320/Math.max(video.videoWidth, video.videoHeight));
+          const bitmap = await createImageBitmap(video, {resizeWidth:Math.round(video.videoWidth*k),
+            resizeHeight:Math.round(video.videoHeight*k), resizeQuality:'low'});
+          w.postMessage({bitmap, t}, [bitmap]);
+        }catch(e){ busy = false; }
+      }});
+    };
+    w.postMessage({init:{VISION, MODEL, numHands}});
+  });
+}
+// Fallback for browsers where the worker cannot start: scan less often to leave time for drawing
+async function mainTracker(numHands){
+  const {HandLandmarker, FilesetResolver} = await import(VISION + '/vision_bundle.mjs');
+  const files = await FilesetResolver.forVisionTasks(VISION + '/wasm');
+  const make = delegate => HandLandmarker.createFromOptions(files,
+    {baseOptions:{modelAssetPath:MODEL, delegate}, runningMode:'VIDEO', numHands});
+  const lm = await make('GPU').catch(()=>make('CPU'));
+  let next = 0;
+  return {mode:'(main)', send(t){
+    if(t < next){ busy = false; return; }
+    const res = lm.detectForVideo(video, t);
+    next = performance.now() + Math.max(30, (performance.now()-t)*2);
+    got(res);
+  }};
+}
 
 /* ---------- start ---------- */
 async function start(headsetMode){
@@ -480,18 +559,16 @@ async function start(headsetMode){
   $('start').hidden = true; $('hud').hidden = false;
   document.documentElement.requestFullscreen?.().catch(()=>{});
   navigator.wakeLock?.request('screen').catch(()=>{});
-  if(landmarker) return;
-  try{
-    const {HandLandmarker, FilesetResolver} = await import(VISION + '/vision_bundle.mjs');
-    const files = await FilesetResolver.forVisionTasks(VISION + '/wasm');
-    const make = delegate => HandLandmarker.createFromOptions(files, {
-      baseOptions:{modelAssetPath:MODEL, delegate}, runningMode:'VIDEO', numHands:2,
-      minHandDetectionConfidence:0.5, minHandPresenceConfidence:0.5, minTrackingConfidence:0.5});
-    landmarker = await make('GPU').catch(()=>make('CPU'));
-  }catch(e){
-    console.error(e);
-    $('status').textContent = 'Hand tracking failed to load. Check your connection and reload.';
+  if(tracker || loading) return;
+  loading = true;
+  const numHands = headsetMode ? 2 : 1;       // one hand is much cheaper, and the other holds the phone
+  try{ tracker = await workerTracker(numHands); }
+  catch(e){
+    console.warn('Worker tracking unavailable', e);
+    try{ tracker = await mainTracker(numHands); }
+    catch(err){ console.error(err); $('status').textContent = 'Hand tracking failed to load. Check your connection and reload.'; }
   }
+  loading = false;
 }
 $('play').onclick = () => start(false);
 $('headset').onclick = () => start(true);
